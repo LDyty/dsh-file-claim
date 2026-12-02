@@ -554,11 +554,15 @@ async function cmdAudit(ctx, countArg) {
 }
 
 async function cmdSync(ctx, opts) {
+  // 全量扫描放在锁外：心跳/同步不应长时间占用全局认领锁。
+  const snapshot = await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)
   return withLock(ctx.repoRoot, async () => {
-    // 单次扫描：全量清死 pid 孤儿边车 + 刷新本会话边车心跳/备注。
+    // 锁内只复核快照中的边车并写心跳，临界区不随工作区增大。
     const dead = []
     const mine = []
-    for (const { rel, data } of await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)) {
+    for (const { rel } of snapshot) {
+      const data = await readClaim(ctx.repoRoot, rel)
+      if (!data) continue
       if (isOrphan(data)) {
         await removeClaim(ctx.repoRoot, rel)
         if (!dead.includes(data.tag)) dead.push(data.tag)
@@ -658,11 +662,7 @@ async function cmdClaim(ctx, opts, paths) {
         pid: process.pid,
       })
     }
-    const mine = (await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot))
-      .filter((s) => s.data.tag === ctx.tag)
-      .map((s) => s.rel)
-      .sort((a, b) => a.localeCompare(b.rel))
-    lines.push('已认领：' + mine.join(', '), '其他会话不得修改这些文件；完成后 release。')
+    lines.push('已认领：' + normed.join(', '), '其他会话不得修改这些文件；完成后 release。')
     const warn = await appendAudit(ctx, {
       at: ctx.now,
       tag: ctx.tag,
@@ -676,11 +676,26 @@ async function cmdClaim(ctx, opts, paths) {
 }
 
 async function cmdRelease(ctx, opts, paths) {
+  const normed = []
+  for (const p of paths) {
+    const n = normPath(p, ctx.repoRoot)
+    if (n === null) return { code: 1, lines: ['拒绝释放 ' + p + '：路径越出仓库根'] }
+    normed.push(n)
+  }
+  if (normed.length === 0 && !opts.all) {
+    return { code: 0, lines: ['未指定释放范围：release <path>... 或 release --all'] }
+  }
+  // 全量扫描放在锁外；锁内只复核快照并删除，避免大工作区把临界区拖长。
+  const snapshot = await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)
   return withLock(ctx.repoRoot, async () => {
     const lines = []
     const dead = []
     const mine = []
-    for (const { rel, data } of await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)) {
+    const rels = new Set(snapshot.map((s) => s.rel))
+    for (const n of normed) rels.add(n)
+    for (const rel of rels) {
+      const data = await readClaim(ctx.repoRoot, rel)
+      if (!data) continue
       if (isOrphan(data)) {
         await removeClaim(ctx.repoRoot, rel)
         if (!dead.includes(data.tag)) dead.push(data.tag)
@@ -696,18 +711,10 @@ async function cmdRelease(ctx, opts, paths) {
       return { code: 0, lines: dead.length ? lines : ['本会话没有认领可释放。'] }
     }
     let toRelease = []
-    if (paths.length > 0) {
-      const normed = []
-      for (const p of paths) {
-        const n = normPath(p, ctx.repoRoot)
-        if (n === null) return { code: 1, lines: ['拒绝释放 ' + p + '：路径越出仓库根'] }
-        normed.push(n)
-      }
+    if (normed.length > 0) {
       toRelease = mine.filter((s) => normed.some((n) => n === s.rel)).map((s) => s.rel)
-    } else if (opts.all) {
-      toRelease = mine.map((s) => s.rel)
     } else {
-      return { code: 0, lines: ['未指定释放范围：release <path>... 或 release --all'] }
+      toRelease = mine.map((s) => s.rel)
     }
     for (const rel of toRelease) await removeClaim(ctx.repoRoot, rel)
     const remaining = mine.filter((s) => !toRelease.includes(s.rel)).map((s) => s.rel)
