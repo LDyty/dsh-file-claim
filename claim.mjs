@@ -508,7 +508,7 @@ function cmdNew() {
 
 // 只读；边车经原子 rename 写入，读到的永远是完整版本，无需拿锁。
 async function cmdStatus(ctx) {
-  const all = await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)
+  const all = await snapshotSidecars(ctx)
   const byTag = new Map()
   for (const { rel, data } of all) {
     if (!byTag.has(data.tag)) byTag.set(data.tag, [])
@@ -561,7 +561,7 @@ async function snapshotSidecars(ctx) {
 async function cmdSync(ctx, opts) {
   // 全量扫描放在锁外：心跳/同步不应长时间占用全局认领锁。
   const snapshot = await snapshotSidecars(ctx)
-  return withLock(ctx.repoRoot, async () => {
+  await withLock(ctx.repoRoot, async () => {
     // 锁内只复核快照中的边车并写心跳，临界区不随工作区增大。
     const dead = []
     const mine = []
@@ -589,8 +589,9 @@ async function cmdSync(ctx, opts) {
         note: opts.note !== undefined ? opts.note : data.note,
       })
     }
-    return cmdStatus(ctx)
+    return null
   })
+  return cmdStatus(ctx)
 }
 
 async function cmdClaim(ctx, opts, paths) {

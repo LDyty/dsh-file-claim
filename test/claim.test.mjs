@@ -191,6 +191,41 @@ test('prune 的全量扫描在全局锁外，扫描期间 claim 不被阻塞', a
   }
 })
 
+test('sync 的状态扫描在全局锁外，期间 claim 不被阻塞', async () => {
+  const root = await tmpRoot()
+  try {
+    const now = Date.now()
+    let calls = 0
+    let releaseStatus
+    const statusGate = new Promise((resolve) => { releaseStatus = resolve })
+    let markStatus
+    const statusStarted = new Promise((resolve) => { markStatus = resolve })
+    const syncPromise = run(['sync', '--as', 's-sync'], {
+      repoRoot: root,
+      env,
+      now,
+      walkClaimSidecars: async () => {
+        calls++
+        if (calls === 1) return []
+        markStatus()
+        await statusGate
+        return []
+      },
+    })
+    await statusStarted
+    const claimRes = await Promise.race([
+      run(['claim', '--as', 's-fast', 'b.mjs'], { repoRoot: root, env, now }),
+      new Promise((resolve) => setTimeout(() => resolve({ code: -1, lines: ['claim timeout'] }), 1000)),
+    ])
+    releaseStatus()
+    const syncRes = await syncPromise
+    expect(claimRes, 0, '已认领')
+    assert.equal(syncRes.code, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('release 指定路径只释放匹配项', async () => {
   const root = await tmpRoot()
   try {
