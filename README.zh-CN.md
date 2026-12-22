@@ -283,7 +283,8 @@ apply 语义（`pending_apply`）：用 `git merge-file` 对 `current × base ×
 用 `pending_show` 查看、`pending_apply` / `pending_drop` 处理——绝不盲合。
 
 **认领边车与审计文件会无限增长吗？** 不会。stale 会话的边车在心跳间隔被**自动清理**（离开会话的
-记录不会累积）；`.dsh-file-claim.audit.jsonl` 超 1MB 自动轮转。两者在正常使用下都保持有界。
+记录不会累积）；`.dsh-file-claim.audit.jsonl` 超 1MB 自动轮转。prune 的全量扫描在瞬态认领互斥锁之外
+执行，大工作区在发现 stale 记录期间不会阻塞普通认领。两者在正常使用下都保持有界。
 
 ## 开发
 

@@ -553,9 +553,14 @@ async function cmdAudit(ctx, countArg) {
   return { code: 0, lines: ['最近审计（' + entries.length + ' 条）：', ...entries.map(fmtAuditEntry)] }
 }
 
+async function snapshotSidecars(ctx) {
+  const walk = ctx.walkClaimSidecars || walkClaimSidecars
+  return walk(ctx.repoRoot, ctx.repoRoot)
+}
+
 async function cmdSync(ctx, opts) {
   // 全量扫描放在锁外：心跳/同步不应长时间占用全局认领锁。
-  const snapshot = await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)
+  const snapshot = await snapshotSidecars(ctx)
   return withLock(ctx.repoRoot, async () => {
     // 锁内只复核快照中的边车并写心跳，临界区不随工作区增大。
     const dead = []
@@ -686,7 +691,7 @@ async function cmdRelease(ctx, opts, paths) {
     return { code: 0, lines: ['未指定释放范围：release <path>... 或 release --all'] }
   }
   // 全量扫描放在锁外；锁内只复核快照并删除，避免大工作区把临界区拖长。
-  const snapshot = await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)
+  const snapshot = await snapshotSidecars(ctx)
   return withLock(ctx.repoRoot, async () => {
     const lines = []
     const dead = []
@@ -749,10 +754,14 @@ async function cmdWho(ctx, paths) {
 }
 
 async function cmdPrune(ctx) {
+  // 全量扫描放在锁外；锁内只复核快照中的边车，避免大工作区占住全局认领锁。
+  const snapshot = await snapshotSidecars(ctx)
   return withLock(ctx.repoRoot, async () => {
     const stale = new Set()
     const orphan = new Set()
-    for (const { rel, data } of await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)) {
+    for (const { rel } of snapshot) {
+      const data = await readClaim(ctx.repoRoot, rel)
+      if (!data) continue
       if (isOrphan(data)) {
         await removeClaim(ctx.repoRoot, rel)
         orphan.add(data.tag)
@@ -776,8 +785,14 @@ async function cmdPrune(ctx) {
 }
 
 async function cmdDrop(ctx, opts, target) {
+  // 全量扫描放在锁外；锁内只复核目标标签的边车并删除。
+  const snapshot = await snapshotSidecars(ctx)
   return withLock(ctx.repoRoot, async () => {
-    const mine = (await walkClaimSidecars(ctx.repoRoot, ctx.repoRoot)).filter((s) => s.data.tag === target)
+    const mine = []
+    for (const { rel } of snapshot) {
+      const data = await readClaim(ctx.repoRoot, rel)
+      if (data && data.tag === target) mine.push({ rel, data })
+    }
     if (mine.length === 0) return { code: 0, lines: ['没有会话 ' + target + '。'] }
     const active = mine.some((s) => isActive(s.data, ctx.now, ctx.staleMs))
     if (target !== ctx.tag && active && !opts.force) {
@@ -1113,6 +1128,7 @@ export async function run(argv, ctx = {}) {
   const full = {
     repoRoot,
     mergeFile: ctx.mergeFile,
+    walkClaimSidecars: ctx.walkClaimSidecars,
     tag: resolveTag(argv, env),
     now: ctx.now || Date.now(),
     env,

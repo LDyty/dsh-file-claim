@@ -310,7 +310,8 @@ missing base, conflicts, missing file). Use `pending_show` to inspect and `pendi
 
 **Do claim sidecars and the audit file grow forever?** No. Stale sessions' sidecars are pruned automatically
 on the heartbeat interval (so departed sessions' records don't accumulate), and `.dsh-file-claim.audit.jsonl`
-self-rotates at 1 MB. Both stay bounded in normal use.
+self-rotates at 1 MB. Prune scans the workspace outside the transient claim mutex, so a large workspace does
+not block ordinary claims while stale records are being discovered. Both stay bounded in normal use.
 
 ## Development
 

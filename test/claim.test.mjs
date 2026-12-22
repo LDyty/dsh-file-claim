@@ -153,6 +153,44 @@ test('prune 只清理 stale；drop 对活跃会话需 --force', async () => {
   }
 })
 
+test('prune 的全量扫描在全局锁外，扫描期间 claim 不被阻塞', async () => {
+  const root = await tmpRoot()
+  const smallStale = { ...env, DSH_SESSION_STALE_MS: '1000' }
+  try {
+    const t0 = Date.now()
+    await run(['claim', '--as', 's-old', 'a.mjs'], { repoRoot: root, env: smallStale, now: t0 })
+    const t1 = t0 + 5000
+    let releaseScan
+    const scanGate = new Promise((resolve) => { releaseScan = resolve })
+    let markStarted
+    const scanStarted = new Promise((resolve) => { markStarted = resolve })
+    const prunePromise = run(['prune'], {
+      repoRoot: root,
+      env: smallStale,
+      now: t1,
+      walkClaimSidecars: async () => {
+        markStarted()
+        await scanGate
+        return [{ rel: 'a.mjs' }]
+      },
+    })
+    await scanStarted
+    const claimRes = await Promise.race([
+      run(['claim', '--as', 's-fast', 'b.mjs'], { repoRoot: root, env: smallStale, now: t1 }),
+      new Promise((resolve) => setTimeout(() => resolve({ code: -1, lines: ['claim timeout'] }), 1000)),
+    ])
+    releaseScan()
+    const pruned = await prunePromise
+    expect(claimRes, 0, '已认领')
+    expect(pruned, 0, 's-old')
+    const st = await run(['status'], { repoRoot: root, env: smallStale, now: t1 })
+    assert.ok(!st.lines.some((l) => l.includes('会话 s-old')))
+    assert.ok(st.lines.some((l) => l.includes('会话 s-fast')))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('release 指定路径只释放匹配项', async () => {
   const root = await tmpRoot()
   try {
